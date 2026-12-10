@@ -197,7 +197,10 @@ export class DocxToEpubConverter {
     const zipWriter = new ZipWriter(new BlobWriter('application/epub+zip'), {
       extendedTimestamp: false,
     });
-    await zipWriter.add('mimetype', new TextReader('application/epub+zip'), zipWriteOptions);
+    await zipWriter.add('mimetype', new TextReader('application/epub+zip'), {
+      ...zipWriteOptions,
+      level: 0,
+    });
 
     const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
     <container xmlns="urn:oasis:names:tc:opendocument:xmlns:container" version="1.0">

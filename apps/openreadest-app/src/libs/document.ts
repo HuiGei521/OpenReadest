@@ -208,6 +208,21 @@ export class DocumentLoader {
           book = await makeFB2(blob);
           format = 'FBZ';
         } else {
+          // A .docx is also a zip, so without this guard it would be parsed as
+          // an EPUB and fail with the generic "cannot open book" message. Any
+          // zip carrying word/document.xml is converted first, no matter which
+          // filename or import entry point brought it here.
+          const isDocxZip =
+            !entries.some((entry) => entry.filename === 'META-INF/container.xml') &&
+            entries.some((entry) => entry.filename === 'word/document.xml');
+          if (isDocxZip) {
+            const { DocxToEpubConverter } = await import('@/utils/docx');
+            const { file: epubFile } = await new DocxToEpubConverter().convert({
+              file: this.file,
+            });
+            const retried = await new DocumentLoader(epubFile).open();
+            return { book: retried.book, format: 'EPUB' };
+          }
           const { EPUB } = await import('foliate-js/epub.js');
           book = await new EPUB(loader).init();
           format = 'EPUB';

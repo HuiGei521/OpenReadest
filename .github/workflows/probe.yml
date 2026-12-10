@@ -1,9 +1,0 @@
-name: Probe macOS
-on:
-  workflow_dispatch:
-jobs:
-  probe:
-    runs-on: macos-latest
-    timeout-minutes: 10
-    steps:
-      - run: uname -a && xcodebuild -version

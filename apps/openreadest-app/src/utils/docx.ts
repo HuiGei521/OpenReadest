@@ -1,0 +1,252 @@
+import { partialMD5 } from './md5';
+import { getBaseFilename } from './path';
+import { detectLanguage } from './lang';
+
+interface Metadata {
+  bookTitle: string;
+  author: string;
+  language: string;
+  identifier: string;
+}
+
+interface Chapter {
+  title: string;
+  html: string;
+  text: string;
+}
+
+interface Docx2EpubOptions {
+  file: File;
+  author?: string;
+  language?: string;
+}
+
+interface ConversionResult {
+  file: File;
+  bookTitle: string;
+  chapterCount: number;
+  language: string;
+}
+
+const zipWriteOptions = {
+  lastAccessDate: new Date(0),
+  lastModDate: new Date(0),
+};
+
+const PARAGRAPHS_PER_CHAPTER = 150;
+
+// mammoth is published as a CommonJS module (`export =`), so the default export
+// shape differs between bundlers; normalise it once here.
+type MammothModule = typeof import('mammoth');
+const loadMammoth = async (): Promise<MammothModule> => {
+  const mod = (await import('mammoth')) as unknown as MammothModule & { default?: MammothModule };
+  return (mod.default ?? mod) as MammothModule;
+};
+
+const escapeXml = (str: string) => {
+  if (!str) return '';
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+};
+
+// Strip every tag so the plain text can be used for language detection and TOC
+// titles; entities left behind are harmless for both purposes.
+const stripTags = (html: string) => html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+
+// Word's "Heading 1"/"Heading 2" styles are mapped by mammoth to <h1>/<h2>, so
+// those become the chapter boundaries. Documents written without heading styles
+// fall back to fixed-size paragraph chunks, which still keeps a huge single
+// xhtml file from being produced.
+export class DocxToEpubConverter {
+  public async convert(options: Docx2EpubOptions): Promise<ConversionResult> {
+    const { file: docxFile, author: providedAuthor, language: providedLanguage } = options;
+
+    const mammoth = await loadMammoth();
+    const arrayBuffer = await docxFile.arrayBuffer();
+    const converted = await mammoth.convertToHtml({ arrayBuffer });
+    const html = (converted.value || '').trim();
+    if (!html) {
+      throw new Error('No readable content found in the document.');
+    }
+
+    const bookTitle = getBaseFilename(docxFile.name);
+    const chapters = this.splitChapters(html, bookTitle);
+    const sample = chapters
+      .map((chapter) => chapter.text)
+      .join('\n')
+      .slice(0, 4096);
+    const language = providedLanguage || detectLanguage(sample) || 'zh';
+    const metadata: Metadata = {
+      bookTitle,
+      author: providedAuthor || '',
+      language,
+      identifier: await partialMD5(docxFile),
+    };
+
+    const blob = await this.createEpub(chapters, metadata);
+    return {
+      file: new File([blob], `${bookTitle}.epub`),
+      bookTitle,
+      chapterCount: chapters.length,
+      language,
+    };
+  }
+
+  private splitChapters(html: string, fallbackTitle: string): Chapter[] {
+    const headingRegex = /<h([1-2])[^>]*>([\s\S]*?)<\/h\1>/gi;
+    const marks: { index: number; title: string }[] = [];
+    let match: RegExpExecArray | null;
+    while ((match = headingRegex.exec(html)) !== null) {
+      marks.push({ index: match.index, title: stripTags(match[2] ?? '') });
+    }
+
+    if (marks.length === 0) {
+      return this.splitByParagraphs(html, fallbackTitle);
+    }
+
+    const chapters: Chapter[] = [];
+    const preface = html.slice(0, marks[0]!.index).trim();
+    if (stripTags(preface)) {
+      chapters.push({ title: fallbackTitle, html: preface, text: stripTags(preface) });
+    }
+
+    for (let i = 0; i < marks.length; i++) {
+      const start = marks[i]!.index;
+      const end = i + 1 < marks.length ? marks[i + 1]!.index : html.length;
+      const body = html.slice(start, end).trim();
+      if (!stripTags(body)) continue;
+      chapters.push({
+        title: marks[i]!.title || `${fallbackTitle} ${i + 1}`,
+        html: body,
+        text: stripTags(body),
+      });
+    }
+
+    return chapters.length > 0 ? chapters : this.splitByParagraphs(html, fallbackTitle);
+  }
+
+  private splitByParagraphs(html: string, fallbackTitle: string): Chapter[] {
+    const paragraphs = html.split(/(?<=<\/p>)/i).filter((part) => part.trim());
+    if (paragraphs.length === 0) {
+      return [{ title: fallbackTitle, html: `<p>${html}</p>`, text: stripTags(html) }];
+    }
+
+    const chapters: Chapter[] = [];
+    for (let i = 0; i < paragraphs.length; i += PARAGRAPHS_PER_CHAPTER) {
+      const chunk = paragraphs.slice(i, i + PARAGRAPHS_PER_CHAPTER).join('').trim();
+      if (!chunk) continue;
+      const title = `${fallbackTitle} ${chapters.length + 1}`;
+      chapters.push({ title, html: chunk, text: stripTags(chunk) });
+    }
+    return chapters;
+  }
+
+  private async createEpub(chapters: Chapter[], metadata: Metadata): Promise<Blob> {
+    const { BlobWriter, TextReader, ZipWriter } = await import('@zip.js/zip.js');
+    const { bookTitle, author, language, identifier } = metadata;
+
+    const zipWriter = new ZipWriter(new BlobWriter('application/epub+zip'), {
+      extendedTimestamp: false,
+    });
+    await zipWriter.add('mimetype', new TextReader('application/epub+zip'), zipWriteOptions);
+
+    const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
+    <container xmlns="urn:oasis:names:tc:opendocument:xmlns:container" version="1.0">
+      <rootfiles>
+        <rootfile full-path="content.opf" media-type="application/oebps-package+xml"/>
+      </rootfiles>
+    </container>`.trim();
+    await zipWriter.add('META-INF/container.xml', new TextReader(containerXml), zipWriteOptions);
+
+    let navPoints = '';
+    for (let i = 0; i < chapters.length; i++) {
+      const id = `chapter${i + 1}`;
+      navPoints +=
+        `<navPoint id="navPoint-${id}" playOrder="${i + 1}">\n` +
+        `<navLabel><text>${escapeXml(chapters[i]!.title)}</text></navLabel>\n` +
+        `<content src="./OEBPS/${id}.xhtml" />\n` +
+        `</navPoint>\n`;
+    }
+
+    const tocNcx = `<?xml version="1.0" encoding="UTF-8"?>
+    <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
+      <head>
+        <meta name="dtb:uid" content="book-id" />
+        <meta name="dtb:depth" content="1" />
+        <meta name="dtb:totalPageCount" content="0" />
+        <meta name="dtb:maxPageNumber" content="0" />
+      </head>
+      <docTitle>
+        <text>${escapeXml(bookTitle)}</text>
+      </docTitle>
+      <docAuthor>
+        <text>${escapeXml(author)}</text>
+      </docAuthor>
+      <navMap>
+        ${navPoints}
+      </navMap>
+    </ncx>`.trim();
+    await zipWriter.add('toc.ncx', new TextReader(tocNcx), zipWriteOptions);
+
+    const manifest = chapters
+      .map(
+        (_, index) =>
+          `<item id="chap${index + 1}" href="OEBPS/chapter${index + 1}.xhtml" media-type="application/xhtml+xml"/>`,
+      )
+      .join('\n');
+    const spine = chapters.map((_, index) => `<itemref idref="chap${index + 1}"/>`).join('\n');
+
+    const css = `
+      body { line-height: 1.6; font-size: 1em; font-family: 'Arial', sans-serif; text-align: justify; }
+      p { text-indent: 2em; margin: 0 0 0.4em 0; }
+      img { max-width: 100%; height: auto; }
+      table { max-width: 100%; border-collapse: collapse; }
+      td, th { border: 1px solid #ccc; padding: 0.2em 0.4em; }
+    `;
+    await zipWriter.add('style.css', new TextReader(css), zipWriteOptions);
+
+    for (let i = 0; i < chapters.length; i++) {
+      const chapter = chapters[i]!;
+      const lang = detectLanguage(chapter.text) || language;
+      const chapterContent = `<?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.1//EN" "http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd">
+        <html xmlns="http://www.w3.org/1999/xhtml" lang="${lang}" xml:lang="${lang}">
+          <head>
+            <title>${escapeXml(chapter.title)}</title>
+            <link rel="stylesheet" type="text/css" href="../style.css"/>
+          </head>
+          <body>${chapter.html}</body>
+        </html>`.trim();
+      await zipWriter.add(
+        `OEBPS/chapter${i + 1}.xhtml`,
+        new TextReader(chapterContent),
+        zipWriteOptions,
+      );
+    }
+
+    const contentOpf = `<?xml version="1.0" encoding="UTF-8"?>
+      <package xmlns="http://www.idpf.org/2007/opf" unique-identifier="book-id" version="2.0">
+        <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+          <dc:title>${escapeXml(bookTitle)}</dc:title>
+          <dc:language>${language}</dc:language>
+          <dc:creator>${escapeXml(author)}</dc:creator>
+          <dc:identifier id="book-id">${identifier}</dc:identifier>
+        </metadata>
+        <manifest>
+          ${manifest}
+          <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+          <item id="css" href="style.css" media-type="text/css"/>
+        </manifest>
+        <spine toc="ncx">
+          ${spine}
+        </spine>
+      </package>`.trim();
+    await zipWriter.add('content.opf', new TextReader(contentOpf), zipWriteOptions);
+
+    return await zipWriter.close();
+  }
+}

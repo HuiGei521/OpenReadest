@@ -80,6 +80,7 @@ import {
 import { ClosableFile } from '@/utils/file';
 import { ProgressHandler, bindTransferId, isTransferCancelled } from '@/utils/transfer';
 import { TxtToEpubConverter } from '@/utils/txt';
+import { DocxToEpubConverter } from '@/utils/docx';
 import { BOOK_FILE_NOT_FOUND_ERROR } from './errors';
 import { CustomTextureInfo } from '@/styles/textures';
 import { CustomFont, CustomFontInfo } from '@/styles/fonts';
@@ -376,6 +377,10 @@ export abstract class BaseAppService implements AppService {
         if (/\.txt$/i.test(filename)) {
           const txt2epub = new TxtToEpubConverter();
           ({ file: fileobj } = await txt2epub.convert({ file: fileobj }));
+        }
+        if (/\.docx$/i.test(filename)) {
+          const docx2epub = new DocxToEpubConverter();
+          ({ file: fileobj } = await docx2epub.convert({ file: fileobj }));
         }
         if (!fileobj || fileobj.size === 0) {
           throw new Error('Invalid or empty book file');

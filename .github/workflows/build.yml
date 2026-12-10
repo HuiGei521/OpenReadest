@@ -422,7 +422,7 @@ jobs:
         run: xcodebuild -version
 
       - name: install dependencies
-        run: pnpm install
+        run: pnpm install --no-frozen-lockfile
 
       - name: copy vendored assets
         run: pnpm --filter @openreadest/app setup-vendors

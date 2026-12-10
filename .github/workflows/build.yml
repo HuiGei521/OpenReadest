@@ -385,7 +385,7 @@ jobs:
   build-ios:
     needs: release
     if: needs.release.outputs.should_build == 'true'
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 120
     env:
       VERSION: ${{ needs.release.outputs.version }}

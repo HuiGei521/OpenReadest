@@ -35,6 +35,42 @@ const zipWriteOptions = {
 
 const PARAGRAPHS_PER_CHAPTER = 150;
 
+// Files received through the iOS share sheet / WeChat often arrive with a
+// percent-encoded name such as `%5B%E8%80%85%5D.docx`. Using that verbatim ends
+// up in the book title and in the local storage path, which then fails to
+// resolve on reopen, so normalise it once here.
+export const safeDecodeFilename = (name: string): string => {
+  if (!name || !/%[0-9A-Fa-f]{2}/.test(name)) return name;
+  try {
+    return decodeURIComponent(name);
+  } catch {
+    return name;
+  }
+};
+
+// Sniff the container format instead of trusting the extension: share-sheet
+// copies can lose it, and a renamed `.doc` must not be fed to mammoth.
+export const looksLikeDocx = async (file: File): Promise<boolean> => {
+  try {
+    const head = new Uint8Array(await file.slice(0, 4).arrayBuffer());
+    return head[0] === 0x50 && head[1] === 0x4b && head[2] === 0x03 && head[3] === 0x04;
+  } catch {
+    return false;
+  }
+};
+
+// mammoth emits HTML, but EPUB content documents are parsed as XML: stray
+// `<br>`, `<img>` without the slash and `&nbsp;` (undefined in XHTML) make the
+// whole chapter fail to parse, which the reader reports as a broken book.
+export const sanitizeHtml = (html: string): string =>
+  html
+    .replace(/&nbsp;/g, '&#160;')
+    .replace(/\u00a0/g, '&#160;')
+    .replace(/<br\s*\/?>/gi, '<br/>')
+    .replace(/<hr\s*\/?>/gi, '<hr/>')
+    .replace(/<img([^>]*?)\s*\/?>/gi, '<img$1/>')
+    .replace(/&(?!(?:[a-zA-Z][a-zA-Z0-9]{1,31}|#\d{1,7}|#x[0-9a-fA-F]{1,6});)/g, '&amp;');
+
 // mammoth is published as a CommonJS module (`export =`), so the default export
 // shape differs between bundlers; normalise it once here.
 type MammothModule = typeof import('mammoth');
@@ -67,13 +103,22 @@ export class DocxToEpubConverter {
 
     const mammoth = await loadMammoth();
     const arrayBuffer = await docxFile.arrayBuffer();
+    const head = new Uint8Array(arrayBuffer.slice(0, 4));
+    if (head[0] === 0xd0 && head[1] === 0xcf && head[2] === 0x11 && head[3] === 0xe0) {
+      throw new Error(
+        'This is a legacy .doc (Word 97-2003) file. Open it in Word/WPS and save as .docx.',
+      );
+    }
+    if (!(head[0] === 0x50 && head[1] === 0x4b)) {
+      throw new Error('Not a valid .docx file (missing zip header); the file may be corrupted.');
+    }
     const converted = await mammoth.convertToHtml({ arrayBuffer });
-    const html = (converted.value || '').trim();
-    if (!html) {
-      throw new Error('No readable content found in the document.');
+    const html = sanitizeHtml((converted.value || '').trim());
+    if (!html || !stripTags(html)) {
+      throw new Error('No readable text found in the document.');
     }
 
-    const bookTitle = getBaseFilename(docxFile.name);
+    const bookTitle = safeDecodeFilename(getBaseFilename(docxFile.name));
     const chapters = this.splitChapters(html, bookTitle);
     const sample = chapters
       .map((chapter) => chapter.text)
@@ -216,6 +261,7 @@ export class DocxToEpubConverter {
         <!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.1//EN" "http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd">
         <html xmlns="http://www.w3.org/1999/xhtml" lang="${lang}" xml:lang="${lang}">
           <head>
+            <meta http-equiv="Content-Type" content="text/html; charset=utf-8"/>
             <title>${escapeXml(chapter.title)}</title>
             <link rel="stylesheet" type="text/css" href="../style.css"/>
           </head>

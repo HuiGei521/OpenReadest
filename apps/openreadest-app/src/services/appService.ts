@@ -378,6 +378,15 @@ export abstract class BaseAppService implements AppService {
           filename = file.name;
         }
         filename = safeDecodeFilename(filename);
+        // 转换器（txt/docx）读的是 fileobj.name，只改局部变量的话书名仍是
+        // `3P%E6%8C%89%E6%91%A9` 这种百分号编码，所以把文件对象一并改名。
+        const decodedName = safeDecodeFilename(fileobj.name || '');
+        if (decodedName && decodedName !== fileobj.name) {
+          fileobj = new File([fileobj], decodedName, {
+            type: fileobj.type,
+            lastModified: fileobj.lastModified,
+          });
+        }
         if (/\.txt$/i.test(filename)) {
           const txt2epub = new TxtToEpubConverter();
           ({ file: fileobj } = await txt2epub.convert({ file: fileobj }));
@@ -432,6 +441,12 @@ export abstract class BaseAppService implements AppService {
       // update book metadata when reimporting the same book
       if (existingBook) {
         existingBook.format = book.format;
+        // 旧版本导入时书名可能被写成了 `3P%E6%8C%89%E6%91%A9` 这种百分号编码，
+        // 重新导入同一本书时顺手纠正，省得用户删了再加。
+        if (/%[0-9A-Fa-f]{2}/.test(existingBook.title)) {
+          existingBook.title = book.title;
+          existingBook.sourceTitle = book.sourceTitle;
+        }
         existingBook.title = existingBook.title.trim() ? existingBook.title.trim() : book.title;
         existingBook.sourceTitle = existingBook.sourceTitle ?? book.sourceTitle;
         existingBook.author = existingBook.author ?? book.author;

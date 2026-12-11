@@ -80,7 +80,13 @@ import {
 import { ClosableFile } from '@/utils/file';
 import { ProgressHandler, bindTransferId, isTransferCancelled } from '@/utils/transfer';
 import { TxtToEpubConverter } from '@/utils/txt';
-import { DocxToEpubConverter, looksLikeDocx, safeDecodeFilename } from '@/utils/docx';
+import {
+  DocxToEpubConverter,
+  looksLikeDocx,
+  safeDecodeFilename,
+  detectContainer,
+  extractPlainText,
+} from '@/utils/docx';
 import { BOOK_FILE_NOT_FOUND_ERROR } from './errors';
 import { CustomTextureInfo } from '@/styles/textures';
 import { CustomFont, CustomFontInfo } from '@/styles/fonts';
@@ -395,9 +401,41 @@ export abstract class BaseAppService implements AppService {
         // 已经转成 epub 的 txt/md，以及本来就是 epub 的文件，不能再走 docx 分支
         const skipDocxSniff = /\.(txt|md|epub)$/i.test(filename);
         if (!skipDocxSniff && (/\.docx$/i.test(filename) || (await looksLikeDocx(fileobj)))) {
-          const docx2epub = new DocxToEpubConverter();
-          ({ file: fileobj } = await docx2epub.convert({ file: fileobj }));
-          converted = true;
+          // 后缀是 .docx 不代表内容真是 docx：先看文件头，再挑转换器
+          const kind = await detectContainer(fileobj);
+          const base = getBaseFilename(filename);
+          if (kind === 'docx') {
+            const docx2epub = new DocxToEpubConverter();
+            ({ file: fileobj } = await docx2epub.convert({ file: fileobj }));
+            converted = true;
+          } else if (kind === 'doc') {
+            throw new Error(
+              'This is a legacy .doc (Word 97-2003) file. Open it in Word/WPS and save as .docx.',
+            );
+          } else if (kind === 'rtf' || kind === 'html') {
+            // 实际是 RTF / 网页，抽出文字后按 txt 的路子分章
+            const plain = await extractPlainText(fileobj, kind);
+            const txtFile = new File([new TextEncoder().encode(plain)], `${base}.txt`, {
+              type: 'text/plain',
+            });
+            const txt2epub = new TxtToEpubConverter();
+            ({ file: fileobj } = await txt2epub.convert({ file: txtFile }));
+            converted = true;
+          } else if (kind === 'text') {
+            // 实际是纯文本，保留原字节让编码探测（GBK/BIG5）生效
+            const txtFile = new File([fileobj], `${base}.txt`, { type: 'text/plain' });
+            const txt2epub = new TxtToEpubConverter();
+            ({ file: fileobj } = await txt2epub.convert({ file: txtFile }));
+            converted = true;
+          } else {
+            const head = new Uint8Array(await fileobj.slice(0, 4).arrayBuffer());
+            const hex = Array.from(head)
+              .map((b) => b.toString(16).padStart(2, '0'))
+              .join(' ');
+            throw new Error(
+              `Unrecognized file format for a .docx file (header: ${hex}). The file is not a Word document.`,
+            );
+          }
         }
         if (!fileobj || fileobj.size === 0) {
           throw new Error('Invalid or empty book file');

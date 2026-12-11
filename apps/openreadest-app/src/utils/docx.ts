@@ -48,6 +48,92 @@ export const safeDecodeFilename = (name: string): string => {
   }
 };
 
+// 网上下来的「.docx」经常只是改了后缀：实际是网页（HTML）、RTF，甚至纯文本。
+// 先看文件头判断真实容器，再决定用哪条转换路径，避免直接报 missing zip header。
+export type ContainerKind = 'docx' | 'doc' | 'rtf' | 'html' | 'text' | 'unknown';
+
+const decodeBytes = (bytes: Uint8Array): string => {
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    try {
+      return new TextDecoder('gb18030').decode(bytes);
+    } catch {
+      return new TextDecoder('utf-8').decode(bytes);
+    }
+  }
+};
+
+// RTF 里的中文是 `\'b0\'a1` 这种按字节转义的，连续的十六进制串必须整体按 GBK 解码
+const rtfToPlainText = (rtf: string): string => {
+  let out = rtf.replace(/(?:\\'[0-9a-fA-F]{2})+/g, (run) => {
+    const bytes = new Uint8Array((run.match(/[0-9a-fA-F]{2}/g) || []).map((h) => parseInt(h, 16)));
+    return `\u0000${decodeBytes(bytes)}\u0000`;
+  });
+  // 丢弃 \* 目标组，以及字体表/样式表/图片这类不产生正文的组
+  out = out.replace(
+    /\{\\(?:\*|fonttbl|colortbl|stylesheet|info|pict|header|footer|headerl|headerr|footerl|footerr|listtable|listoverridetable|rsidtbl|generator|xmlnstbl|filetbl|revtbl|themedata|datastore)\b[\s\S]*?\}/g,
+    '',
+  );
+  out = out.replace(/\\par[d]?\b/g, '\n');
+  out = out.replace(/\\line\b/g, '\n');
+  out = out.replace(/\\tab\b/g, '\t');
+  out = out.replace(/\\u(-?\d+)\s?\??/g, (_m, code: string) => {
+    const n = Number(code);
+    return String.fromCharCode(n < 0 ? n + 65536 : n);
+  });
+  out = out.replace(/\\[a-zA-Z]+-?\d*\s?/g, '');
+  out = out.replace(/\\[^a-zA-Z]/g, '');
+  out = out.replace(/[{}]/g, '');
+  out = out.replace(/\u0000/g, '');
+  return out.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+};
+
+const htmlToPlainText = (html: string): string => {
+  let out = html.replace(/<(script|style)[\s\S]*?<\/\1>/gi, '');
+  out = out.replace(/<br\s*\/?>/gi, '\n');
+  out = out.replace(/<\/(p|div|h[1-6]|li|tr|section|article)>/gi, '\n');
+  out = out.replace(/<[^>]+>/g, '');
+  out = out
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#(\d+);/g, (_m, d: string) => String.fromCharCode(Number(d)))
+    .replace(/&#x([0-9a-f]+);/gi, (_m, h: string) => String.fromCharCode(parseInt(h, 16)))
+    .replace(/&amp;/gi, '&');
+  return out.replace(/\r/g, '').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+};
+
+export const detectContainer = async (file: File): Promise<ContainerKind> => {
+  const head = new Uint8Array(await file.slice(0, 8).arrayBuffer());
+  if (head[0] === 0x50 && head[1] === 0x4b) return 'docx';
+  if (head[0] === 0xd0 && head[1] === 0xcf && head[2] === 0x11 && head[3] === 0xe0) return 'doc';
+  const sample = new Uint8Array(await file.slice(0, 600).arrayBuffer());
+  // 去掉 UTF-8 / UTF-16 BOM 的原始字节，否则开头的 «ï»¿» 会让下面的判别全部失效
+  let offset = 0;
+  if (sample[0] === 0xef && sample[1] === 0xbb && sample[2] === 0xbf) offset = 3;
+  else if ((sample[0] === 0xff && sample[1] === 0xfe) || (sample[0] === 0xfe && sample[1] === 0xff))
+    offset = 2;
+  const body = sample.subarray(offset);
+  const ascii = String.fromCharCode(...Array.from(body)).replace(/^[\s\u0000]+/, '');
+  if (ascii.startsWith('{\\rtf')) return 'rtf';
+  if (/^<(\?xml|!doctype|html|head|body|meta|table|div|p[\s>])/i.test(ascii)) return 'html';
+  const printable =
+    sample.filter((b) => b === 9 || b === 10 || b === 13 || (b >= 32 && b !== 127)).length /
+    Math.max(sample.length, 1);
+  if (printable > 0.9) return 'text';
+  return 'unknown';
+};
+
+export const extractPlainText = async (
+  file: File,
+  kind: Extract<ContainerKind, 'rtf' | 'html'>,
+): Promise<string> => {
+  const raw = decodeBytes(new Uint8Array(await file.arrayBuffer()));
+  return kind === 'rtf' ? rtfToPlainText(raw) : htmlToPlainText(raw);
+};
+
 // Sniff the container format instead of trusting the extension: share-sheet
 // copies can lose it, and a renamed `.doc` must not be fed to mammoth.
 // A bare zip header is not enough — the EPUB produced by the txt/markdown

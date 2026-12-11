@@ -379,7 +379,9 @@ export abstract class BaseAppService implements AppService {
           const txt2epub = new TxtToEpubConverter();
           ({ file: fileobj } = await txt2epub.convert({ file: fileobj }));
         }
-        if (/\.docx$/i.test(filename) || (await looksLikeDocx(fileobj))) {
+        // 已经转成 epub 的 txt/md，以及本来就是 epub 的文件，不能再走 docx 分支
+        const skipDocxSniff = /\.(txt|md|epub)$/i.test(filename);
+        if (!skipDocxSniff && (/\.docx$/i.test(filename) || (await looksLikeDocx(fileobj)))) {
           const docx2epub = new DocxToEpubConverter();
           ({ file: fileobj } = await docx2epub.convert({ file: fileobj }));
         }

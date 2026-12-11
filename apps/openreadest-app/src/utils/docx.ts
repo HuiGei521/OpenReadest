@@ -50,10 +50,20 @@ export const safeDecodeFilename = (name: string): string => {
 
 // Sniff the container format instead of trusting the extension: share-sheet
 // copies can lose it, and a renamed `.doc` must not be fed to mammoth.
+// A bare zip header is not enough — the EPUB produced by the txt/markdown
+// converter is a zip too, so the entry list has to be inspected.
 export const looksLikeDocx = async (file: File): Promise<boolean> => {
   try {
     const head = new Uint8Array(await file.slice(0, 4).arrayBuffer());
-    return head[0] === 0x50 && head[1] === 0x4b && head[2] === 0x03 && head[3] === 0x04;
+    if (!(head[0] === 0x50 && head[1] === 0x4b && head[2] === 0x03 && head[3] === 0x04)) {
+      return false;
+    }
+    const { configure, ZipReader, BlobReader } = await import('@zip.js/zip.js');
+    configure({ useWebWorkers: false });
+    const reader = new ZipReader(new BlobReader(file));
+    const names = (await reader.getEntries()).map((entry) => entry.filename);
+    await reader.close();
+    return names.includes('word/document.xml') && !names.includes('META-INF/container.xml');
   } catch {
     return false;
   }

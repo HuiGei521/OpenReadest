@@ -444,8 +444,8 @@ export abstract class BaseAppService implements AppService {
         // 旧版本导入时书名可能被写成了 `3P%E6%8C%89%E6%91%A9` 这种百分号编码，
         // 重新导入同一本书时顺手纠正，省得用户删了再加。
         if (/%[0-9A-Fa-f]{2}/.test(existingBook.title)) {
+          // 只改书名，sourceTitle 保持原样，避免存储路径跟着改变留下孤儿文件
           existingBook.title = book.title;
-          existingBook.sourceTitle = book.sourceTitle;
         }
         existingBook.title = existingBook.title.trim() ? existingBook.title.trim() : book.title;
         existingBook.sourceTitle = existingBook.sourceTitle ?? book.sourceTitle;

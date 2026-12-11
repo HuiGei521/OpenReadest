@@ -124,6 +124,12 @@ export class TxtToEpubConverter {
     const detectedEncoding = this.detectEncoding(fileContent) || 'utf-8';
     console.log(`Detected encoding: ${detectedEncoding}`);
     const txtContent = this.decodeWithFallback(fileContent, detectedEncoding);
+    // 解出来是空的（0 字节、或全是控制字符）就不要继续造一本空书了
+    if (txtContent.replace(/[\s\u0000\ufeff]+/g, '').length === 0) {
+      throw new Error(
+        `The text file has no readable content (${fileContent.byteLength} bytes read, encoding detected as ${detectedEncoding}). Re-download the file.`,
+      );
+    }
 
     const filenameMeta = extractTxtFilenameMetadata(txtFile.name);
     const bookTitle = filenameMeta.title;

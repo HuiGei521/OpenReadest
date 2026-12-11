@@ -384,6 +384,13 @@ export abstract class BaseAppService implements AppService {
           filename = file.name;
         }
         filename = safeDecodeFilename(filename);
+        // 0 字节的文件无论叫什么后缀都读不出内容，提前拦住：
+        // 下载未完成、iCloud 占位文件、微信过期文件都会长这样。
+        if (!fileobj || fileobj.size === 0) {
+          throw new Error(
+            'The file is empty (0 bytes), so there is nothing to read. Re-download it — an unfinished download or an iCloud placeholder looks exactly like this.',
+          );
+        }
         // 转换器（txt/docx）读的是 fileobj.name，只改局部变量的话书名仍是
         // `3P%E6%8C%89%E6%91%A9` 这种百分号编码，所以把文件对象一并改名。
         const decodedName = safeDecodeFilename(fileobj.name || '');

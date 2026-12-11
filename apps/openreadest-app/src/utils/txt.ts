@@ -1,6 +1,7 @@
 import { partialMD5 } from './md5';
 import { getBaseFilename } from './path';
 import { detectLanguage } from './lang';
+import { cleanNoise } from './docx';
 
 interface Metadata {
   bookTitle: string;
@@ -306,12 +307,15 @@ export class TxtToEpubConverter {
   }
 
   private formatSegment(segment: string): string {
-    segment = escapeXml(segment);
+    // 逐行清洗盗版站的噪声串/站名水印，再转义拼成段落；txt 和 docx 走同一套规则
     return segment
       .replace(/-{8,}|_{8,}/g, '\n')
       .split(/\n+/)
       .map((line) => line.trim())
       .filter((line) => line)
+      .map((line) => cleanNoise(line))
+      .filter((line) => line)
+      .map((line) => escapeXml(line))
       .join('</p><p>');
   }
 

@@ -165,7 +165,7 @@ const isJunkRun = (run: string): boolean => {
   return false;
 };
 
-const cleanNoise = (text: string): string => {
+export const cleanNoise = (text: string): string => {
   // 早期版本要求「文本里必须含中文」才清洗，结果单独成段的全 ASCII 噪声行
   // （如 `4 }* y. s6 T: E) t.|' X. H' g`）直接被跳过。规则本身按签名识别，
   // 不需要中文前提，正常英文句子不会命中。

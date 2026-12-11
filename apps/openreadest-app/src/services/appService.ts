@@ -375,15 +375,20 @@ export abstract class BaseAppService implements AppService {
           filename = file.name;
         }
         filename = safeDecodeFilename(filename);
+        // 转换过的书（txt/docx）落盘时必须写转换后的 epub，不能回头去拷贝原始文件，
+        // 否则磁盘上会出现“内容是 docx、扩展名是 .epub”的文件，每次打开都要重转一遍。
+        let converted = false;
         if (/\.txt$/i.test(filename)) {
           const txt2epub = new TxtToEpubConverter();
           ({ file: fileobj } = await txt2epub.convert({ file: fileobj }));
+          converted = true;
         }
         // 已经转成 epub 的 txt/md，以及本来就是 epub 的文件，不能再走 docx 分支
         const skipDocxSniff = /\.(txt|md|epub)$/i.test(filename);
         if (!skipDocxSniff && (/\.docx$/i.test(filename) || (await looksLikeDocx(fileobj)))) {
           const docx2epub = new DocxToEpubConverter();
           ({ file: fileobj } = await docx2epub.convert({ file: fileobj }));
+          converted = true;
         }
         if (!fileobj || fileobj.size === 0) {
           throw new Error('Invalid or empty book file');
@@ -452,7 +457,9 @@ export abstract class BaseAppService implements AppService {
         }
       }
       if (saveBook && !transient && (!bookFileExists || overwrite || bookFileIncomplete)) {
-        if (/\.txt$/i.test(filename)) {
+        if (converted) {
+          await this.fs.writeFile(bookFilename, 'Books', fileobj);
+        } else if (/\.txt$/i.test(filename)) {
           await this.fs.writeFile(bookFilename, 'Books', fileobj);
         } else if (typeof file === 'string' && isContentURI(file)) {
           await this.fs.copyFile(file, bookFilename, 'Books');

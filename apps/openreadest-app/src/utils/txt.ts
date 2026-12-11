@@ -158,7 +158,7 @@ export class TxtToEpubConverter {
       const formatted = this.formatSegment(txtContent);
       chapters = [
         {
-          title: bookTitle,
+          title: escapeXml(bookTitle),
           content: `<h1>${escapeXml(bookTitle)}</h1><p>${formatted}</p>`,
           text: txtContent,
           isVolume: false,
@@ -272,7 +272,10 @@ export class TxtToEpubConverter {
         isVolume = /\b(Part|Volume|Book)\b/i.test(title);
       }
 
-      const headTitle = isVolume ? `<h1>${title}</h1>` : `<h2>${title}</h2>`;
+      // 标题里可能有 & < > 这类字符，直接拼进 XHTML 会让整章解析失败（表现为空白页）
+      const headTitle = isVolume
+        ? `<h1>${escapeXml(title)}</h1>`
+        : `<h2>${escapeXml(title)}</h2>`;
       const formattedSegment = this.formatSegment(content);
       segmentChapters.push({
         title: escapeXml(title),
@@ -516,7 +519,7 @@ export class TxtToEpubConverter {
     // Add chapter files
     for (let i = 0; i < chapters.length; i++) {
       const chapter = chapters[i]!;
-      const lang = detectLanguage(chapter.text);
+      const lang = detectLanguage(chapter.text) || language;
       const chapterContent = `<?xml version="1.0" encoding="UTF-8"?>
         <!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.1//EN" "http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd">
         <html xmlns="http://www.w3.org/1999/xhtml" lang="${lang}" xml:lang="${lang}">

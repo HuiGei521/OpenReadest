@@ -361,6 +361,9 @@ export abstract class BaseAppService implements AppService {
       let format: BookFormat;
       let filename: string;
       let fileobj: File;
+      // 转换过的书（txt/docx）落盘时必须写转换后的 epub，不能回头去拷贝原始文件，
+      // 否则磁盘上会出现“内容是 docx、扩展名是 .epub”的文件，每次打开都要重转一遍。
+      let converted = false;
 
       if (transient && typeof file !== 'string') {
         throw new Error('Transient import is only supported for file paths');
@@ -375,9 +378,6 @@ export abstract class BaseAppService implements AppService {
           filename = file.name;
         }
         filename = safeDecodeFilename(filename);
-        // 转换过的书（txt/docx）落盘时必须写转换后的 epub，不能回头去拷贝原始文件，
-        // 否则磁盘上会出现“内容是 docx、扩展名是 .epub”的文件，每次打开都要重转一遍。
-        let converted = false;
         if (/\.txt$/i.test(filename)) {
           const txt2epub = new TxtToEpubConverter();
           ({ file: fileobj } = await txt2epub.convert({ file: fileobj }));

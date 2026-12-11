@@ -85,6 +85,11 @@ interface Chapter {
 
 interface Txt2EpubOptions {
   file: File;
+  // 书名用的文件名。iOS 传来的名字常是百分号编码，调用方解码后从这里传入，
+  // 而不是把 File 重新包一层（那样会让系统托管的文件读成 0 字节）。
+  filename?: string;
+  // 已经抽好的纯文本（.docx 实际是 RTF/HTML 时用），给了就不再解码 file。
+  text?: string;
   author?: string;
   language?: string;
 }
@@ -119,19 +124,23 @@ const escapeXml = (str: string) => {
 export class TxtToEpubConverter {
   public async convert(options: Txt2EpubOptions): Promise<ConversionResult> {
     const { file: txtFile, author: providedAuthor, language: providedLanguage } = options;
+    const displayName = options.filename || txtFile.name || 'book.txt';
 
-    const fileContent = await txtFile.arrayBuffer();
-    const detectedEncoding = this.detectEncoding(fileContent) || 'utf-8';
-    console.log(`Detected encoding: ${detectedEncoding}`);
-    const txtContent = this.decodeWithFallback(fileContent, detectedEncoding);
+    const fileContent = options.text === undefined ? await txtFile.arrayBuffer() : undefined;
+    const detectedEncoding = fileContent ? this.detectEncoding(fileContent) || 'utf-8' : 'utf-8';
+    if (fileContent) console.log(`Detected encoding: ${detectedEncoding}`);
+    const txtContent =
+      options.text !== undefined
+        ? options.text
+        : this.decodeWithFallback(fileContent!, detectedEncoding);
     // 解出来是空的（0 字节、或全是控制字符）就不要继续造一本空书了
     if (txtContent.replace(/[\s\u0000\ufeff]+/g, '').length === 0) {
       throw new Error(
-        `The text file has no readable content (${fileContent.byteLength} bytes read, encoding detected as ${detectedEncoding}). Re-download the file.`,
+        `The text file has no readable content (${fileContent?.byteLength ?? 0} bytes read, encoding detected as ${detectedEncoding}). Re-download the file.`,
       );
     }
 
-    const filenameMeta = extractTxtFilenameMetadata(txtFile.name);
+    const filenameMeta = extractTxtFilenameMetadata(displayName);
     const bookTitle = filenameMeta.title;
     const fileName = `${bookTitle}.epub`;
 
@@ -179,6 +188,20 @@ export class TxtToEpubConverter {
           detected: false,
         },
       ];
+    }
+
+    // 清洗后仍然一个字都显示不出来（例如整篇都是盗版站的乱码水印），就别交出
+    // 一本翻开来空白的书，直接报错让用户重下文件
+    const visibleLength = (html: string) =>
+      html
+        .replace(/<h[1-6][^>]*>[\s\S]*?<\/h[1-6]>/g, '') // 章节标题不算正文
+        .replace(/<[^>]*>/g, '')
+        .replace(/&[a-zA-Z#0-9]+;/g, '') // &nbsp; 之类的占位符不算字
+        .replace(/[\s\u3000\u200b\ufeff]+/g, '').length;
+    if (!chapters.some((chapter) => visibleLength(chapter.content) > 0)) {
+      throw new Error(
+        `The text file has no readable content (${fileContent?.byteLength ?? 0} bytes read, everything was watermark or garbage). Re-download the file.`,
+      );
     }
 
     const blob = await this.createEpub(chapters, metadata);
@@ -449,7 +472,12 @@ export class TxtToEpubConverter {
     const zipWriter = new ZipWriter(new BlobWriter('application/epub+zip'), {
       extendedTimestamp: false,
     });
-    await zipWriter.add('mimetype', new TextReader('application/epub+zip'), zipWriteOptions);
+    // EPUB 规范要求 mimetype 是第一个条目且不压缩；压缩过的话，严格的阅读器
+    // （Apple Books、部分安卓阅读器）会直接判定不是合法 EPUB
+    await zipWriter.add('mimetype', new TextReader('application/epub+zip'), {
+      ...zipWriteOptions,
+      level: 0,
+    });
 
     // Add META-INF/container.xml
     const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
@@ -602,32 +630,16 @@ export class TxtToEpubConverter {
       new TextDecoder('utf-8', { fatal: true }).decode(buffer);
       return 'utf-8';
     } catch {
-      const uint8Array = new Uint8Array(buffer);
-      // Try tolerant UTF-8 detection - check if most of it is valid UTF-8
-      let validBytes = 0;
-      let checkedBytes = 0;
-      const sampleSize = Math.min(uint8Array.length, 10000);
-
-      for (let i = 0; i < sampleSize; i++) {
-        try {
-          new TextDecoder('utf-8', { fatal: true }).decode(uint8Array.slice(i, i + 100));
-          validBytes += 100;
-          checkedBytes += 100;
-          i += 99;
-        } catch {
-          checkedBytes++;
-        }
-      }
-
-      const validPercentage = (validBytes / checkedBytes) * 100;
-      console.log(`UTF-8 validity: ${validPercentage.toFixed(2)}%`);
-
-      // If more than 80% is valid UTF-8, consider it UTF-8 with some corruption
-      if (validPercentage > 80) {
-        console.log('Treating as UTF-8 despite some invalid sequences');
+      // 不是合法 UTF-8，但可能是「少量坏字节的 UTF-8」。原来的判据是
+      // 「按 100 字节切块抽样，合法率 > 80% 就当 UTF-8」，对于以 ASCII 为主、
+      // 只夹少量中文的 GBK 文件会误判（ASCII 全部合法，中文两字节必然非法）。
+      // 改成看解码后替换字符 U+FFFD 的占比，少量损坏仍按 UTF-8 处理。
+      const lenient = new TextDecoder('utf-8', { fatal: false }).decode(buffer);
+      const broken = (lenient.match(/\uFFFD/g) || []).length;
+      if (lenient.length > 0 && broken > 0 && broken / lenient.length < 0.005) {
         return 'utf-8';
       }
-      // If UTF-8 decoding fails, try to detect other encodings
+      if (lenient.length > 0 && broken === 0) return 'utf-8';
     }
 
     const headerBytes = new Uint8Array(buffer.slice(0, 4));
@@ -660,27 +672,30 @@ export class TxtToEpubConverter {
       return 'gbk';
     }
 
-    if (highByteRatio > 0.1) {
-      let sjisPattern = false;
-      for (let i = 0; i < sample.length - 1; i++) {
-        const b1 = sample[i]!;
-        const b2 = sample[i + 1]!;
-        if (
-          ((b1 >= 0x81 && b1 <= 0x9f) || (b1 >= 0xe0 && b1 <= 0xfc)) &&
-          ((b2 >= 0x40 && b2 <= 0x7e) || (b2 >= 0x80 && b2 <= 0xfc))
-        ) {
-          sjisPattern = true;
-          break;
-        }
+    // 中日编码的字节范围高度重叠，靠「符合 shift-jis 字节模式」判断会把
+    // 中文很少的 GBK 文件（正文以 ASCII 为主）误判成日文，整本书变乱码。
+    // 改为两种编码各试解一次，看解出来的汉字多还是假名多。
+    const trial = (label: string): string => {
+      try {
+        return new TextDecoder(label, { fatal: false }).decode(buffer);
+      } catch {
+        return '';
       }
+    };
+    const countCjk = (s: string) => (s.match(/[\u4e00-\u9fff]/g) || []).length;
+    const countKana = (s: string) => (s.match(/[\u3040-\u30ff]/g) || []).length;
+    const countBroken = (s: string) => (s.match(/\uFFFD/g) || []).length;
 
-      if (sjisPattern) {
-        return 'shift-jis';
-      }
+    const gbText = trial('gb18030');
+    const sjisText = trial('shift-jis');
 
-      return 'gb18030';
-    }
+    if (highByteRatio > 0.3) return 'gbk';
 
-    return 'utf-8';
+    const gbScore = countCjk(gbText) - countBroken(gbText) * 2;
+    const sjScore = countKana(sjisText) * 2 + countCjk(sjisText) - countBroken(sjisText) * 2;
+    if (countKana(sjisText) > countCjk(gbText)) return 'shift-jis';
+    if (gbScore > 0 || countCjk(gbText) > 0) return 'gb18030';
+    if (sjScore > 0) return 'shift-jis';
+    return 'gb18030';
   }
 }

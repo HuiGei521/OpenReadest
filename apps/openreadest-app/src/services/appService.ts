@@ -80,13 +80,8 @@ import {
 import { ClosableFile } from '@/utils/file';
 import { ProgressHandler, bindTransferId, isTransferCancelled } from '@/utils/transfer';
 import { TxtToEpubConverter } from '@/utils/txt';
-import {
-  DocxToEpubConverter,
-  looksLikeDocx,
-  safeDecodeFilename,
-  detectContainer,
-  extractPlainText,
-} from '@/utils/docx';
+import { DocxToEpubConverter, safeDecodeFilename, extractPlainText } from '@/utils/docx';
+import { planBookImport } from '@/utils/import-plan';
 import { BOOK_FILE_NOT_FOUND_ERROR } from './errors';
 import { CustomTextureInfo } from '@/styles/textures';
 import { CustomFont, CustomFontInfo } from '@/styles/fonts';
@@ -384,65 +379,30 @@ export abstract class BaseAppService implements AppService {
           filename = file.name;
         }
         filename = safeDecodeFilename(filename);
-        // 0 字节的文件无论叫什么后缀都读不出内容，提前拦住：
-        // 下载未完成、iCloud 占位文件、微信过期文件都会长这样。
-        if (!fileobj || fileobj.size === 0) {
-          throw new Error(
-            'The file is empty (0 bytes), so there is nothing to read. Re-download it — an unfinished download or an iCloud placeholder looks exactly like this.',
-          );
+        // 分流交给可单测的纯函数，AppService 只负责执行
+        const plan = await planBookImport(fileobj, filename);
+        if (plan.action === 'reject') {
+          throw new Error(plan.message);
         }
-        // 转换器（txt/docx）读的是 fileobj.name，只改局部变量的话书名仍是
-        // `3P%E6%8C%89%E6%91%A9` 这种百分号编码，所以把文件对象一并改名。
-        const decodedName = safeDecodeFilename(fileobj.name || '');
-        if (decodedName && decodedName !== fileobj.name) {
-          fileobj = new File([fileobj], decodedName, {
-            type: fileobj.type,
-            lastModified: fileobj.lastModified,
-          });
-        }
-        if (/\.txt$/i.test(filename)) {
-          const txt2epub = new TxtToEpubConverter();
-          ({ file: fileobj } = await txt2epub.convert({ file: fileobj }));
-          converted = true;
-        }
-        // 已经转成 epub 的 txt/md，以及本来就是 epub 的文件，不能再走 docx 分支
-        const skipDocxSniff = /\.(txt|md|epub)$/i.test(filename);
-        if (!skipDocxSniff && (/\.docx$/i.test(filename) || (await looksLikeDocx(fileobj)))) {
-          // 后缀是 .docx 不代表内容真是 docx：先看文件头，再挑转换器
-          const kind = await detectContainer(fileobj);
-          const base = getBaseFilename(filename);
-          if (kind === 'docx') {
+        if (plan.action === 'convert') {
+          if (plan.source === 'docx') {
             const docx2epub = new DocxToEpubConverter();
-            ({ file: fileobj } = await docx2epub.convert({ file: fileobj }));
-            converted = true;
-          } else if (kind === 'doc') {
-            throw new Error(
-              'This is a legacy .doc (Word 97-2003) file. Open it in Word/WPS and save as .docx.',
-            );
-          } else if (kind === 'rtf' || kind === 'html') {
-            // 实际是 RTF / 网页，抽出文字后按 txt 的路子分章
-            const plain = await extractPlainText(fileobj, kind);
-            const txtFile = new File([new TextEncoder().encode(plain)], `${base}.txt`, {
-              type: 'text/plain',
-            });
+            ({ file: fileobj } = await docx2epub.convert({ file: fileobj, filename: plan.filename }));
+          } else if (plan.source === 'extracted') {
+            // 实际是 RTF / 网页：抽出文字后按 txt 的路子分章，原文仍用同一个 File
+            const plain = await extractPlainText(fileobj, plan.extract!);
             const txt2epub = new TxtToEpubConverter();
-            ({ file: fileobj } = await txt2epub.convert({ file: txtFile }));
-            converted = true;
-          } else if (kind === 'text') {
-            // 实际是纯文本，保留原字节让编码探测（GBK/BIG5）生效
-            const txtFile = new File([fileobj], `${base}.txt`, { type: 'text/plain' });
-            const txt2epub = new TxtToEpubConverter();
-            ({ file: fileobj } = await txt2epub.convert({ file: txtFile }));
-            converted = true;
+            ({ file: fileobj } = await txt2epub.convert({
+              file: fileobj,
+              filename: plan.filename,
+              text: plain,
+            }));
           } else {
-            const head = new Uint8Array(await fileobj.slice(0, 4).arrayBuffer());
-            const hex = Array.from(head)
-              .map((b) => b.toString(16).padStart(2, '0'))
-              .join(' ');
-            throw new Error(
-              `Unrecognized file format for a .docx file (header: ${hex}). The file is not a Word document.`,
-            );
+            // .txt，或只是改了后缀的纯文本：直接读原始字节，让编码探测生效
+            const txt2epub = new TxtToEpubConverter();
+            ({ file: fileobj } = await txt2epub.convert({ file: fileobj, filename: plan.filename }));
           }
+          converted = true;
         }
         if (!fileobj || fileobj.size === 0) {
           throw new Error('Invalid or empty book file');

@@ -17,6 +17,8 @@ interface Chapter {
 
 interface Docx2EpubOptions {
   file: File;
+  // 书名用的文件名，由调用方解码后传入（不重新包 File，见 txt.ts 里的说明）
+  filename?: string;
   author?: string;
   language?: string;
 }
@@ -322,7 +324,9 @@ export class DocxToEpubConverter {
       );
     }
 
-    const bookTitle = safeDecodeFilename(getBaseFilename(docxFile.name));
+    const bookTitle = safeDecodeFilename(
+      getBaseFilename(options.filename || docxFile.name || 'book.docx'),
+    );
     const chapters = this.splitChapters(html, bookTitle);
     const sample = chapters
       .map((chapter) => chapter.text)

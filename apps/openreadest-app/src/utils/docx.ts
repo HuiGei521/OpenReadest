@@ -93,6 +93,56 @@ const escapeXml = (str: string) => {
 // titles; entities left behind are harmless for both purposes.
 const stripTags = (html: string) => html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
 
+// 盗版站点在正文里塞的防采集噪声：随机 ASCII 串和站名水印。
+// 按「单字母词占比 / 数字标点混排」识别，正常英文句子不会被误删。
+const URL_JUNK =
+  /_?\s*(?:https?:\/\/)?(?:www\.[A-Za-z0-9.\-]{2,40}|[A-Za-z0-9-]+\.(?:vip|com|net|org|cc|me|xyz|top|info|shop|club))\b/gi;
+const JUNK_RUN = /[!-~ ]{4,}/g;
+const SENTINEL = '\u0000';
+
+const isJunkRun = (run: string): boolean => {
+  const tokens = run.match(/[A-Za-z0-9]+/g) || [];
+  const digits = (run.match(/[0-9]/g) || []).length;
+  const puncts = (run.match(/[;:|\\()+\-*"'\/,.]/g) || []).length;
+  if (tokens.length === 0) return puncts >= 1 && run.length <= 4;
+  if (tokens.length >= 3) {
+    const singles = tokens.filter((t) => t.length === 1).length;
+    if (singles / tokens.length >= 0.35) return true;
+  }
+  if (digits >= 1 && puncts >= 1 && tokens.length <= 2) return true;
+  if (digits >= 1 && puncts >= 2 && tokens.length <= 3) return true;
+  if (digits >= 2 && puncts >= 2) return true;
+  if (puncts >= 4 && tokens.length <= 8) return true;
+  return false;
+};
+
+const cleanNoise = (text: string): string => {
+  if (!text || !/[\u4e00-\u9fff]/.test(text)) return text;
+  return text
+    .replace(URL_JUNK, SENTINEL)
+    .replace(JUNK_RUN, (run) => (isJunkRun(run) ? SENTINEL : run))
+    .replace(new RegExp(`${SENTINEL}[\\s]*[\\u4e00-\\u9fff]{2,8}(?=[\\s]*$)`), SENTINEL)
+    .split(SENTINEL)
+    .join('')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+};
+
+export const cleanHtml = (html: string): string =>
+  html.replace(
+    /<(p|li|h[1-6]|td|th)([^>]*)>([\s\S]*?)<\/\1>/g,
+    (_m, tag: string, attrs: string, inner: string) => {
+      let body = inner.replace(URL_JUNK, ' ');
+      body = body.replace(/[!-~ ]{6,}(?:<[^>]+>)*[\u4e00-\u9fff]{2,8}\s*$/, '');
+      body = body
+        .split(/(<[^>]+>)/)
+        .map((part) => (part.startsWith('<') ? part : cleanNoise(part)))
+        .join('');
+      body = body.replace(/(<[^>]+>)\s*(?=<\/)/g, '$1');
+      return `<${tag}${attrs}>${body}</${tag}>`;
+    },
+  );
+
 // Word's "Heading 1"/"Heading 2" styles are mapped by mammoth to <h1>/<h2>, so
 // those become the chapter boundaries. Documents written without heading styles
 // fall back to fixed-size paragraph chunks, which still keeps a huge single
@@ -113,7 +163,7 @@ export class DocxToEpubConverter {
       throw new Error('Not a valid .docx file (missing zip header); the file may be corrupted.');
     }
     const converted = await mammoth.convertToHtml({ arrayBuffer });
-    const html = sanitizeHtml((converted.value || '').trim());
+    const html = cleanHtml(sanitizeHtml((converted.value || '').trim()));
     if (!html || !stripTags(html)) {
       throw new Error('No readable text found in the document.');
     }

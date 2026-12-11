@@ -110,32 +110,75 @@ const URL_JUNK =
 const JUNK_RUN = /[!-~ ]{4,}/g;
 const SENTINEL = '\u0000';
 
+// 盗版站点塞进正文的站名水印。站点名一律整段删掉（出现在任何位置都是水印）；
+// 通用词只在段落首尾、且与标点/空格相邻时删，避免误伤「书屋」「公众号」这类正文用词。
+const BRAND_WATERMARKS = ['帅同社区', '帅同书吧', '帅同社区备用', '帅同'];
+const GENERIC_WATERMARKS = [
+  '书屋',
+  '小说网',
+  '文学网',
+  '书友群',
+  '公众号',
+  '最新章节',
+  '无弹窗',
+  '手打',
+  '精校',
+  '免费阅读',
+  '更新最快',
+  '一秒记住',
+];
+
+const stripWatermarks = (text: string): string => {
+  let out = text;
+  for (const brand of BRAND_WATERMARKS) {
+    out = out.split(brand).join('');
+  }
+  for (const word of GENERIC_WATERMARKS) {
+    out = out.replace(
+      new RegExp(`^[\\s\\[【(（|\\-]*${word}[\\s\\]】)）|\\-，,。.、:：]*`),
+      '',
+    );
+    out = out.replace(
+      new RegExp(`[\\s\\[【(（|\\-，,。.、:：]*${word}[\\s\\]】)）|\\-]*$`),
+      '',
+    );
+  }
+  return out;
+};
+
 const isJunkRun = (run: string): boolean => {
   const tokens = run.match(/[A-Za-z0-9]+/g) || [];
   const digits = (run.match(/[0-9]/g) || []).length;
-  const puncts = (run.match(/[;:|\\()+\-*"'\/,.]/g) || []).length;
-  if (tokens.length === 0) return puncts >= 1 && run.length <= 4;
+  const puncts = (run.match(/[;:|\\()+\-*"'\/,.?!}{[\]]/g) || []).length;
+  const density = (digits + puncts) / Math.max(run.length, 1);
+  // 只剩标点的短片段，如 `[……]` / `* * *`
+  if (tokens.length === 0) return puncts >= 2 && run.trim().length <= 8;
+  // 随机串的典型特征：大量单字母「词」被空格或标点隔开
   if (tokens.length >= 3) {
     const singles = tokens.filter((t) => t.length === 1).length;
-    if (singles / tokens.length >= 0.35) return true;
+    if (singles / tokens.length >= 0.5) return true;
   }
-  if (digits >= 1 && puncts >= 1 && tokens.length <= 2) return true;
-  if (digits >= 1 && puncts >= 2 && tokens.length <= 3) return true;
-  if (digits >= 2 && puncts >= 2) return true;
-  if (puncts >= 4 && tokens.length <= 8) return true;
+  // 短片段里数字和标点混杂，如 `s6 T:`、`4 }*`
+  if (run.length <= 16 && digits >= 1 && puncts >= 2) return true;
+  // 符号密度极高。正常英文句子约 0.15，随机串通常在 0.4 以上
+  if (density >= 0.4 && puncts >= 3) return true;
   return false;
 };
 
 const cleanNoise = (text: string): string => {
-  if (!text || !/[\u4e00-\u9fff]/.test(text)) return text;
-  return text
+  // 早期版本要求「文本里必须含中文」才清洗，结果单独成段的全 ASCII 噪声行
+  // （如 `4 }* y. s6 T: E) t.|' X. H' g`）直接被跳过。规则本身按签名识别，
+  // 不需要中文前提，正常英文句子不会命中。
+  if (!text) return text;
+  const cleaned = text
     .replace(URL_JUNK, SENTINEL)
     .replace(JUNK_RUN, (run) => (isJunkRun(run) ? SENTINEL : run))
     .replace(new RegExp(`${SENTINEL}[\\s]*[\\u4e00-\\u9fff]{2,8}(?=[\\s]*$)`), SENTINEL)
     .split(SENTINEL)
     .join('')
-    .replace(/[ \t]{2,}/g, ' ')
-    .trim();
+    .replace(/[ \t]{2,}/g, ' ');
+  // 水印放在最后处理，这样「噪声串 + 站名」同段时能一起清干净
+  return stripWatermarks(cleaned).replace(/[ \t]{2,}/g, ' ').trim();
 };
 
 export const cleanHtml = (html: string): string =>

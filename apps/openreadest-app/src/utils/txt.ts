@@ -154,13 +154,20 @@ export class TxtToEpubConverter {
       if (chapters.length > 1) break;
     }
 
-    if (chapters.length === 0) {
-      // 分章失败也不能让整本书导入失败：整篇塞进一章，至少能读
-      const formatted = this.formatSegment(txtContent);
+    // 分章结果为空、或每章正文都是空的（清洗把内容吃掉了），整篇塞进一章，
+    // 用未清洗的原始文本兜底，保证「导入成功但一个字都没有」这种情况不会发生
+    const hasText = chapters.some((chapter) => chapter.text.replace(/\s/g, '').length > 0);
+    if (chapters.length === 0 || !hasText) {
+      const paragraphs = txtContent
+        .split(/\n+/)
+        .map((line) => line.trim())
+        .filter((line) => line)
+        .map((line) => escapeXml(line))
+        .join('</p><p>');
       chapters = [
         {
           title: escapeXml(bookTitle),
-          content: `<h1>${escapeXml(bookTitle)}</h1><p>${formatted}</p>`,
+          content: `<h1>${escapeXml(bookTitle)}</h1><p>${paragraphs}</p>`,
           text: txtContent,
           isVolume: false,
           detected: false,

@@ -216,9 +216,24 @@ export class DocxToEpubConverter {
       throw new Error('Not a valid .docx file (missing zip header); the file may be corrupted.');
     }
     const converted = await mammoth.convertToHtml({ arrayBuffer });
-    const html = cleanHtml(sanitizeHtml((converted.value || '').trim()));
+    const raw = sanitizeHtml((converted.value || '').trim());
+    let html = '';
+    try {
+      html = cleanHtml(raw);
+    } catch (error) {
+      // 清洗出错绝不能连累整本书：退回未清洗的 HTML，宁可留噪声也别空白
+      console.warn('Failed to clean docx html, falling back to raw html:', error);
+      html = raw;
+    }
+    // 清洗规则如果把这本当真吃空了（比如整篇都是被判成噪声的行），同样退回原始内容
     if (!html || !stripTags(html)) {
-      throw new Error('No readable text found in the document.');
+      if (stripTags(raw)) console.warn('Cleaning removed all text, falling back to raw html');
+      html = raw;
+    }
+    if (!html || !stripTags(html)) {
+      throw new Error(
+        `No readable text found in the document (${converted.value?.length ?? 0} chars were extracted).`,
+      );
     }
 
     const bookTitle = safeDecodeFilename(getBaseFilename(docxFile.name));

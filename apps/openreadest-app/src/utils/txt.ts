@@ -122,8 +122,7 @@ export class TxtToEpubConverter {
     const fileContent = await txtFile.arrayBuffer();
     const detectedEncoding = this.detectEncoding(fileContent) || 'utf-8';
     console.log(`Detected encoding: ${detectedEncoding}`);
-    const decoder = new TextDecoder(detectedEncoding);
-    const txtContent = decoder.decode(fileContent).trim();
+    const txtContent = this.decodeWithFallback(fileContent, detectedEncoding);
 
     const filenameMeta = extractTxtFilenameMetadata(txtFile.name);
     const bookTitle = filenameMeta.title;
@@ -145,16 +144,27 @@ export class TxtToEpubConverter {
 
     let chapters: Chapter[] = [];
     for (let i = 8; i >= 6; i--) {
-      chapters = this.extractChapters(txtContent, metadata, {
+      const attempt = this.extractChapters(txtContent, metadata, {
         linesBetweenSegments: i,
         fallbackParagraphsPerChapter: 100,
       });
+      // 保留最后一次的结果，不要在第一次失败时就直接抛错，否则后面两轮重试根本走不到
+      if (attempt.length > chapters.length) chapters = attempt;
+      if (chapters.length > 1) break;
+    }
 
-      if (chapters.length === 0) {
-        throw new Error('No chapters detected.');
-      } else if (chapters.length > 1) {
-        break;
-      }
+    if (chapters.length === 0) {
+      // 分章失败也不能让整本书导入失败：整篇塞进一章，至少能读
+      const formatted = this.formatSegment(txtContent);
+      chapters = [
+        {
+          title: bookTitle,
+          content: `<h1>${escapeXml(bookTitle)}</h1><p>${formatted}</p>`,
+          text: txtContent,
+          isVolume: false,
+          detected: false,
+        },
+      ];
     }
 
     const blob = await this.createEpub(chapters, metadata);
@@ -549,6 +559,22 @@ export class TxtToEpubConverter {
     await zipWriter.add('content.opf', new TextReader(contentOpf), zipWriteOptions);
 
     return await zipWriter.close();
+  }
+
+  private decodeWithFallback(buffer: ArrayBuffer, label: string): string {
+    // WKWebView 对部分编码标签（如 gbk / gb18030）可能直接抛 RangeError，
+    // 这里逐级退回，保证不会因为编码不支持而整本书导入失败。
+    const labels = Array.from(new Set([label, 'utf-8', 'gb18030', 'gbk', 'big5']));
+    for (const candidate of labels) {
+      try {
+        const decoder = new TextDecoder(candidate, { fatal: false });
+        const decoded = decoder.decode(buffer).trim();
+        if (decoded) return decoded;
+      } catch {
+        // 该编码不被支持，换下一个
+      }
+    }
+    return new TextDecoder('utf-8').decode(buffer).trim();
   }
 
   private detectEncoding(buffer: ArrayBuffer): string | undefined {
